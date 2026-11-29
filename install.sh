@@ -28,7 +28,7 @@ done
 for tool in gcc pkg-config; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
-for lib in libsystemd libevdev; do
+for lib in libsystemd libevdev libpng; do
     pkg-config --exists "$lib" || die "development files for $lib are missing"
 done
 
@@ -42,9 +42,24 @@ trap 'rm -rf "$tmp"' EXIT
 echo "building..."
 # pkg-config output is meant to be split into words
 # shellcheck disable=SC2046
-gcc -O2 -o "$tmp/unwl" "$src/unwl.c" $(pkg-config --cflags --libs libsystemd libevdev) -lm || die "build failed"
+gcc -O2 -o "$tmp/unwl" "$src/unwl.c" $(pkg-config --cflags --libs libsystemd libevdev libpng) -lm || die "build failed"
 install -Dm755 "$tmp/unwl" "$bin/unwl"
 echo "installed $bin/unwl"
+
+# KWin only lets a program take screenshots if a desktop file asks for it
+apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+mkdir -p "$apps"
+cat > "$apps/unwl.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=unwl
+Exec=$bin/unwl
+NoDisplay=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+DESKTOP
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 >/dev/null 2>&1 || true
+fi
 
 if [ -z "$startup" ] && [ -t 0 ]; then
     echo

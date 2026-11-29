@@ -1,6 +1,6 @@
 # unwl
 
-Control the mouse, keyboard and windows on KDE Plasma Wayland from the command line. One small C file.
+Control the mouse, keyboard and windows, and take screenshots, on KDE Plasma Wayland from the command line. One small C file.
 
 ## Contents
 
@@ -11,6 +11,7 @@ Control the mouse, keyboard and windows on KDE Plasma Wayland from the command l
 - [Behaviour in detail](#behaviour-in-detail)
 - [Exit codes and errors](#exit-codes-and-errors)
 - [Scripting tips](#scripting-tips)
+- [Using unwl from Python](#using-unwl-from-python)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
 - [Security](#security)
@@ -20,7 +21,7 @@ Control the mouse, keyboard and windows on KDE Plasma Wayland from the command l
 ## Requirements
 
 - KDE Plasma 6 on Wayland. unwl uses KWin scripting, so other compositors are not supported.
-- To build: gcc, pkg-config, and the development files for libsystemd and libevdev.
+- To build: gcc, pkg-config, and the development files for libsystemd, libevdev and libpng.
 - To inject input: write access to `/dev/uinput`.
 - For `watch`: read access to `/dev/input/event*` (usually the `input` group).
 - For starting on login: a systemd user session.
@@ -31,9 +32,9 @@ Control the mouse, keyboard and windows on KDE Plasma Wayland from the command l
 
 The script:
 
-1. checks for gcc, pkg-config, libsystemd and libevdev,
+1. checks for gcc, pkg-config, libsystemd, libevdev and libpng,
 2. builds `unwl` in a temporary directory,
-3. installs it to `~/.local/bin/unwl`,
+3. installs it to `~/.local/bin/unwl`, and writes `~/.local/share/applications/unwl.desktop` so KWin allows screenshots,
 4. asks whether to start the daemon on login (the default is **no**),
 5. warns if `/dev/uinput` is not writable or `~/.local/bin` is not in your `PATH`.
 
@@ -97,6 +98,7 @@ A healthy `status` looks like this:
 | `unwl up COMBO` | Release keys | yes |
 | `unwl type TEXT` | Type text (US layout) | yes |
 | `unwl ev 'NAME VALUE ...'` | Send raw input events | yes |
+| `unwl screenshot FILE [X Y WIDTH HEIGHT]` | Save the whole desktop, or a region, as a PNG | no |
 | `unwl windows [PATTERN]` | List windows | no |
 | `unwl focus PATTERN` | Focus a window | no |
 | `unwl wait PATTERN [SECONDS]` | Wait until a window exists | no |
@@ -195,6 +197,18 @@ Sends raw events using full names, as `NAME VALUE` pairs:
 ### Running commands at the same time
 
 All commands share one virtual device. Two running at once interleave their input, so run them one after another.
+
+### `screenshot`
+
+    unwl screenshot all.png                   # every monitor
+    unwl screenshot part.png 100 200 640 480  # X Y WIDTH HEIGHT
+
+- `X Y` is the top left corner of the region, in the same coordinates as `pos` and `move`.
+- The image has one pixel per logical coordinate, so with display scaling it is smaller than the physical resolution.
+- Without a region you get the whole desktop. Space not covered by a monitor is black.
+- The mouse cursor is not included.
+- The file is always a PNG, whatever its name, and an existing file is replaced.
+- It only works with the program installed by `install.sh`, because KWin checks which program is asking.
 
 ### `windows`
 
@@ -295,6 +309,93 @@ Return the cursor to where it was (sh or bash):
     unwl move 100 100 && unwl click
     unwl move $old
 
+## Using unwl from Python
+
+unwl is a command-line program, not a Python module. To use it from Python, [install](#install) it and run it with the standard `subprocess` module. There is nothing to `pip install`.
+
+Start the daemon first (`unwl daemon &`, or enable startup on login).
+
+### A small helper
+
+    import subprocess
+
+    def unwl(*args):
+        """Run one unwl command and return its output."""
+        result = subprocess.run(
+            ["unwl", *map(str, args)],
+            capture_output=True, text=True, check=True,
+        )
+        return result.stdout.rstrip("\n")
+
+Pass each argument separately. No shell is involved, so spaces and quotes in text need no escaping:
+
+    unwl("move", 500, 300)
+    unwl("click")
+    unwl("type", "hello from Python\n")
+    unwl("key", "ctrl+s")
+
+If your script cannot find `unwl`, replace `"unwl"` in the helper with the full path, for example `os.path.expanduser("~/.local/bin/unwl")` (needs `import os`).
+
+### Taking screenshots
+
+    def screenshot(path, region=None):
+        """Save the whole desktop, or region=(x, y, width, height), as a PNG."""
+        unwl("screenshot", path, *(region or ()))
+
+    screenshot("all.png")
+    screenshot("part.png", (100, 200, 640, 480))
+
+To capture a square around the cursor:
+
+    x, y = map(int, unwl("pos").split())
+    screenshot("cursor.png", (x - 100, y - 100, 200, 200))
+
+### Reading the cursor position
+
+    x, y = map(int, unwl("pos").split())
+
+### Listing windows
+
+    def windows(pattern=""):
+        found = []
+        for line in unwl("windows", pattern).split("\n"):
+            if line:
+                pid, cls, title = line[2:].split("\t", 2)
+                found.append({"active": line[0] == "*", "pid": int(pid),
+                              "class": cls, "title": title})
+        return found
+
+### Handling errors
+
+With `check=True`, a failed command raises `subprocess.CalledProcessError`. See [Exit codes and errors](#exit-codes-and-errors).
+
+    try:
+        unwl("wait", "kwrite", 5)
+        unwl("focus", "kwrite")
+    except subprocess.CalledProcessError as e:
+        print("unwl failed:", e.stderr.strip())
+    else:
+        unwl("type", "hello")
+
+An exit code of 0 does not always mean something was found: `windows` prints nothing when nothing matches, and a runtime error in `js` is printed as normal output.
+
+### Watching keys and buttons
+
+`watch` runs until stopped, so read its output line by line instead of using the helper:
+
+    import subprocess
+
+    with subprocess.Popen(["unwl", "watch"], stdout=subprocess.PIPE, text=True) as p:
+        try:
+            for line in p.stdout:
+                name, value, x, y = line.split()
+                if name == "KEY_ESC" and value == "1":
+                    break
+        finally:
+            p.terminate()
+
+Read [Security](#security) first: `watch` sees every keystroke.
+
 ## How it works
 
 - `unwl daemon` takes the name `org.unwl` on your session D-Bus and creates a virtual input device called `unwl` through uinput.
@@ -323,6 +424,8 @@ Then add yourself to the group with `sudo usermod -aG input "$USER"`, and reboot
 
 While the daemon runs, **any program in your user session can ask it to press keys and move the mouse** over D-Bus. There is no authentication, so this is easy to exploit. Stop the daemon when you do not need it, and use it at your own risk. If you need authentication, you will have to add it yourself.
 
+Installing also lets **any program you run** capture your screen without asking, by running `unwl screenshot`. This does not need the daemon. Delete `~/.local/share/applications/unwl.desktop` to turn it off.
+
 `watch` reads every keystroke, including passwords. Be careful where its output goes.
 
 ## Limitations
@@ -335,7 +438,7 @@ While the daemon runs, **any program in your user session can ask it to press ke
 ## Uninstall
 
     systemctl --user disable --now unwl
-    rm -f ~/.config/systemd/user/unwl.service ~/.local/bin/unwl
+    rm -f ~/.config/systemd/user/unwl.service ~/.local/bin/unwl ~/.local/share/applications/unwl.desktop
     systemctl --user daemon-reload
     pkill -f 'unwl daemon'
 

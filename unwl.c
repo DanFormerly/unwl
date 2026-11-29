@@ -1,5 +1,6 @@
 #include <systemd/sd-bus.h>
 #include <libevdev/libevdev-uinput.h>
+#include <png.h>
 #include <sys/mman.h>
 #include <poll.h>
 #include <glob.h>
@@ -567,6 +568,79 @@ static int waitw(sd_bus *b, const char *pat, double secs)
     }
 }
 
+/* write KWin's raw pixels (4 bytes each, QImage format fmt) as an RGB PNG */
+static int save(const char *file, unsigned char *p, uint32_t w, uint32_t h, uint32_t stride, uint32_t fmt)
+{
+    /* QImage: 4-6 are stored B G R A, 16-18 are stored R G B A */
+    int bgr = fmt >= 4 && fmt <= 6;
+    if (!bgr && !(fmt >= 16 && fmt <= 18)) return fprintf(stderr, "unwl: unsupported image format %u\n", fmt), 1;
+    /* drop alpha in place; the output never overtakes the input */
+    unsigned char *o = p;
+    for (uint32_t y = 0; y < h; y++)
+        for (unsigned char *q = p + (size_t)y * stride, *end = q + (size_t)w * 4; q < end; q += 4) {
+            unsigned char c0 = q[0], c1 = q[1], c2 = q[2];
+            *o++ = bgr ? c2 : c0;
+            *o++ = c1;
+            *o++ = bgr ? c0 : c2;
+        }
+    png_image img = {.version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGB};
+    if (!png_image_write_to_file(&img, file, 0, p, 0, NULL))
+        return fprintf(stderr, "unwl: cannot write '%s': %s\n", file, img.message), 1;
+    return 0;
+}
+
+/* whole desktop, or the rectangle r = X Y WIDTH HEIGHT, saved as PNG */
+static int screenshot(sd_bus *b, const char *file, const int *r)
+{
+    static const char *path = "/org/kde/KWin/ScreenShot2", *iface = "org.kde.KWin.ScreenShot2";
+    sd_bus_error e = SD_BUS_ERROR_NULL;
+    sd_bus_message *m = NULL;
+    uint32_t w = 0, h = 0, stride = 0, fmt = 0;
+    const char *k;
+    int fd[2], res, ret = 1;
+    if (pipe(fd)) return fprintf(stderr, "unwl: %s\n", strerror(errno)), 1;
+    res = r ? sd_bus_call_method(b, KW, path, iface, "CaptureArea", &e, &m, "iiuua{sv}h", r[0], r[1], (uint32_t)r[2], (uint32_t)r[3], 0, fd[1])
+            : sd_bus_call_method(b, KW, path, iface, "CaptureWorkspace", &e, &m, "a{sv}h", 0, fd[1]);
+    close(fd[1]);
+    if (res < 0) {
+        fprintf(stderr, "unwl: screenshot failed: %s\n", e.message ?: strerror(-res));
+        if (sd_bus_error_has_name(&e, "org.kde.KWin.ScreenShot2.Error.NoAuthorized"))
+            fprintf(stderr, "unwl: KWin only allows the installed program; run install.sh\n");
+        goto out;
+    }
+    if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) goto bad_reply;
+    while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
+        if (sd_bus_message_read(m, "s", &k) < 0) goto bad_reply;
+        uint32_t *u = !strcmp(k, "width") ? &w : !strcmp(k, "height") ? &h : !strcmp(k, "stride") ? &stride : !strcmp(k, "format") ? &fmt : NULL;
+        if (u ? sd_bus_message_read(m, "v", "u", u) < 0 : sd_bus_message_skip(m, "v") < 0) goto bad_reply;
+        sd_bus_message_exit_container(m);
+    }
+    if (!w || !h || w > 32767 || h > 32767 || stride < w * 4 || stride > 1 << 18) goto bad_reply;
+    size_t size = (size_t)stride * h, got = 0;
+    unsigned char *p = malloc(size);
+    if (!p) {
+        fprintf(stderr, "unwl: out of memory\n");
+        goto out;
+    }
+    struct pollfd in = {fd[0], POLLIN, 0};
+    while (got < size && poll(&in, 1, 5000) > 0) {
+        ssize_t n = read(fd[0], p + got, size - got);
+        if (n <= 0) break;
+        got += n;
+    }
+    if (got == size) ret = save(file, p, w, h, stride, fmt);
+    else fprintf(stderr, "unwl: screenshot data was cut short\n");
+    free(p);
+    goto out;
+bad_reply:
+    fprintf(stderr, "unwl: unexpected reply from KWin\n");
+out:
+    close(fd[0]);
+    sd_bus_message_unref(m);
+    sd_bus_error_free(&e);
+    return ret;
+}
+
 int main(int c, char **v)
 {
     sd_bus *b;
@@ -604,6 +678,11 @@ int main(int c, char **v)
         if (c > 3 && strcmp(v[3], "h")) return bad("scroll direction", v[3]);
         return scroll(b, i, c > 3);
     }
+    if (!strcmp(a, "screenshot") && (c == 3 || c == 7)) {
+        for (i = 0; c == 7 && i < 4; i++)
+            if (num(v[3 + i], &p[i]) || (i > 1 && p[i] <= 0)) return bad(i > 1 ? "size" : "coordinate", v[3 + i]);
+        return screenshot(b, v[2], c == 7 ? p : NULL);
+    }
     if (!strcmp(a, "windows")) return windows(b, c > 2 ? v[2] : "");
     if (!strcmp(a, "focus") && c > 2) return focus(b, v[2]);
     if (!strcmp(a, "wait") && c > 2) {
@@ -616,6 +695,7 @@ int main(int c, char **v)
         "unwl daemon | status | pos | watch\n"
         "     move X Y | drag X1 Y1 X2 Y2 [l|r|m] | click [l|r|m] | scroll N [h]   (N>0 up/right)\n"
         "     key a+b | down a+b | up a+b | type TEXT   (US layout)\n"
+        "     screenshot FILE.png [X Y WIDTH HEIGHT]   (whole desktop without a region)\n"
         "     windows [PATTERN] | focus PATTERN | wait PATTERN [SECONDS]   (matches title or class)\n"
         "     ev 'NAME V ...' | js CODE\n");
     return 2;
