@@ -1,0 +1,49 @@
+# Maintainer: DanFormerly
+pkgname=unwl
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Control the mouse, keyboard and windows and take screenshots on KDE Plasma Wayland'
+arch=('x86_64' 'aarch64')
+url='https://github.com/DanFormerly/unwl'
+license=('MIT')
+depends=('glibc' 'kwin' 'libevdev' 'libpng' 'systemd-libs')
+makedepends=('pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('5c908961350620c827a9b20f9fb0195b46cf7509d4bba9e649d6334959f15d3f')
+
+build() {
+    cd "$pkgname-$pkgver"
+    gcc $CPPFLAGS $CFLAGS $LDFLAGS -o unwl unwl.c $(pkg-config --cflags --libs libsystemd libevdev libpng) -lm
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 unwl "$pkgdir/usr/bin/unwl"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+    # KWin only lets a program take screenshots if a desktop file asks for it
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/unwl.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=unwl
+Exec=/usr/bin/unwl
+NoDisplay=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+DESKTOP
+
+    # installed but not enabled: starting it is up to the user
+    install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/unwl.service" <<'UNIT'
+[Unit]
+Description=unwl daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/unwl daemon
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
+UNIT
+}

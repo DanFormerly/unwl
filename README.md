@@ -68,6 +68,22 @@ Read [Security](#security) before turning it on.
 
 Run `sh install.sh` again. If you answer the startup question with yes, the new build is started for you. Otherwise restart any running daemon yourself.
 
+### Arch and CachyOS package
+
+Instead of `install.sh`, you can build and install a pacman package. This needs the `base-devel` and `git` packages.
+
+    git clone https://github.com/DanFormerly/unwl.git
+    cd unwl/packaging/arch
+    makepkg -si
+
+It installs `/usr/bin/unwl`, the desktop file that allows screenshots, and a systemd user service that is **not** enabled. To start it now and on every login (read [Security](#security) first):
+
+    systemctl --user enable --now unwl
+
+Remove it with `systemctl --user disable --now unwl` and then `sudo pacman -R unwl`.
+
+If you used `install.sh` before, follow [Uninstall](#uninstall) first. Its files in your home directory take priority over the package's.
+
 ## Quick start
 
     unwl daemon &          # skip this if you enabled startup

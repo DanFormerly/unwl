@@ -2,7 +2,7 @@
 
 > Control the mouse, keyboard and windows, and take screenshots, on KDE Plasma 6 Wayland from the command line. One small C file, usable from Python through `subprocess`. It does not work on other compositors or on X11.
 
-Install with `sh install.sh`. Input commands, `pos`, `move` and `drag` need `unwl daemon` running.
+Install with `sh install.sh`, or on Arch and CachyOS run `makepkg -si` in `packaging/arch`. Input commands, `pos`, `move` and `drag` need `unwl daemon` running.
 
 While the daemon runs, any program in your session can control the keyboard and mouse. After installing, any program you run can capture the screen with `unwl screenshot`.
 
