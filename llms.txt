@@ -1,0 +1,150 @@
+# unwl
+
+> Control the mouse, keyboard and windows, and take screenshots, on KDE Plasma 6 Wayland from the command line. One small C file, usable from Python through `subprocess`. It does not work on other compositors or on X11.
+
+Install with `sh install.sh`. Input commands, `pos`, `move` and `drag` need `unwl daemon` running.
+
+While the daemon runs, any program in your session can control the keyboard and mouse. After installing, any program you run can capture the screen with `unwl screenshot`.
+
+## Commands
+
+| Command | What it does | Needs daemon |
+|---|---|---|
+| `unwl daemon` | Run the background service (stays in the foreground) | |
+| `unwl status` | Check the service, input injection and device access | no |
+| `unwl pos` | Print the cursor position as `X Y` | yes |
+| `unwl move X Y` | Move the cursor | yes |
+| `unwl drag X1 Y1 X2 Y2 [l\|r\|m]` | Drag with a mouse button (default left) | yes |
+| `unwl click [l\|r\|m]` | Click at the current position (default left) | yes |
+| `unwl scroll N [h]` | Scroll N steps | yes |
+| `unwl key COMBO` | Press and release a key combination | yes |
+| `unwl down COMBO` | Press keys and leave them held | yes |
+| `unwl up COMBO` | Release keys | yes |
+| `unwl type TEXT` | Type text (US layout) | yes |
+| `unwl ev 'NAME VALUE ...'` | Send raw input events | yes |
+| `unwl screenshot FILE [X Y WIDTH HEIGHT]` | Save the whole desktop, or a region, as a PNG | no |
+| `unwl windows [PATTERN]` | List windows | no |
+| `unwl focus PATTERN` | Focus a window | no |
+| `unwl wait PATTERN [SECONDS]` | Wait until a window exists | no |
+| `unwl js CODE` | Run a KWin script and print its output | no |
+| `unwl watch` | Print key and button events with the cursor position | no |
+
+## Exit codes and errors
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | The command failed (daemon not running, no match, timeout, unreachable point, unknown key) |
+| 2 | Wrong usage: unknown command, missing argument, invalid number or button |
+
+- `status` exits 0 only if the daemon is running **and** injection works. Device access for `watch` does not affect it.
+- A command stopped by a signal exits the way the shell reports signals (130 for Ctrl+C).
+- Extra arguments are ignored.
+- Without a session D-Bus (for example under `sudo` or from a bare cron job), commands other than `watch` exit 1 with no message.
+
+| Message | Cause |
+|---|---|
+| `daemon not running` | `pos`, `move` or `drag` without a daemon. Start `unwl daemon` |
+| A D-Bus error mentioning `org.unwl` | Another input command without a daemon |
+| `cannot start (already running?)` | Another daemon owns the name |
+| `uinput unavailable (...)` | No write access to `/dev/uinput`; the daemon runs without injection |
+| `KWin script failed to load` | Cursor position will not update |
+| `KWin refused the script` | KWin did not load a window or `js` script |
+| `script gave no answer` | Syntax error or KWin not responding |
+| `Invalid argument` | Unknown event or key name, or injection is disabled |
+
+## Python helper
+
+    import subprocess
+
+    def unwl(*args):
+        """Run one unwl command and return its output."""
+        result = subprocess.run(
+            ["unwl", *map(str, args)],
+            capture_output=True, text=True, check=True,
+        )
+        return result.stdout.rstrip("\n")
+
+Pass each argument separately. No shell is involved, so spaces and quotes in text need no escaping:
+
+    unwl("move", 500, 300)
+    unwl("click")
+    unwl("type", "hello from Python\n")
+    unwl("key", "ctrl+s")
+
+If your script cannot find `unwl`, replace `"unwl"` in the helper with the full path, for example `os.path.expanduser("~/.local/bin/unwl")` (needs `import os`).
+
+## Writing code with unwl
+
+- There is no Python module and nothing to `pip install`. Run the program with `subprocess`, using the helper above.
+- Coordinates are KWin's logical coordinates across all monitors. `move` and `drag` take whole numbers only.
+- `key`, `down` and `up` take names joined with `+`, such as `ctrl+shift+t`, `enter` or `f5` (Linux input names without `KEY_`).
+- Anything held with `down` stays held until `up`, so release it in a `finally` block.
+- `type` handles ASCII only and assumes a US keyboard layout.
+- `PATTERN` is a case-insensitive piece of a window title or class, not a regular expression.
+- `windows` exits 0 even when nothing matches. Use `wait` and `focus` before typing into a window.
+- Run commands one after another, not in parallel.
+
+### Taking screenshots
+
+    def screenshot(path, region=None):
+        """Save the whole desktop, or region=(x, y, width, height), as a PNG."""
+        unwl("screenshot", path, *(region or ()))
+
+    screenshot("all.png")
+    screenshot("part.png", (100, 200, 640, 480))
+
+To capture a square around the cursor:
+
+    x, y = map(int, unwl("pos").split())
+    screenshot("cursor.png", (x - 100, y - 100, 200, 200))
+
+### Reading the cursor position
+
+    x, y = map(int, unwl("pos").split())
+
+### Listing windows
+
+    def windows(pattern=""):
+        found = []
+        for line in unwl("windows", pattern).split("\n"):
+            if line:
+                pid, cls, title = line[2:].split("\t", 2)
+                found.append({"active": line[0] == "*", "pid": int(pid),
+                              "class": cls, "title": title})
+        return found
+
+### Handling errors
+
+With `check=True`, a failed command raises `subprocess.CalledProcessError`. See [Exit codes and errors](#exit-codes-and-errors).
+
+    try:
+        unwl("wait", "kwrite", 5)
+        unwl("focus", "kwrite")
+    except subprocess.CalledProcessError as e:
+        print("unwl failed:", e.stderr.strip())
+    else:
+        unwl("type", "hello")
+
+An exit code of 0 does not always mean something was found: `windows` prints nothing when nothing matches, and a runtime error in `js` is printed as normal output.
+
+### Watching keys and buttons
+
+`watch` runs until stopped, so read its output line by line instead of using the helper:
+
+    import subprocess
+
+    with subprocess.Popen(["unwl", "watch"], stdout=subprocess.PIPE, text=True) as p:
+        try:
+            for line in p.stdout:
+                name, value, x, y = line.split()
+                if name == "KEY_ESC" and value == "1":
+                    break
+        finally:
+            p.terminate()
+
+Read [Security](#security) first: `watch` sees every keystroke.
+
+## More
+
+- [README](https://github.com/DanFormerly/unwl/blob/main/README.md): full documentation

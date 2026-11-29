@@ -444,7 +444,7 @@ Installing also lets **any program you run** capture your screen without asking,
 
 ## Related tools
 
-[ydotool](https://github.com/ReimuNotMoe/ydotool) injects input through uinput on any compositor. [kdotool](https://github.com/jinliu/kdotool) manages windows on KDE. unwl puts input, cursor position and window control for KDE into one program.
+[ydotool](https://github.com/ReimuNotMoe/ydotool) injects input through uinput on any compositor. [kdotool](https://github.com/jinliu/kdotool) manages windows on KDE. [xdotool](https://github.com/jordansissel/xdotool) does input and window control on X11; on Wayland it is limited to XWayland. [wtype](https://github.com/atx/wtype) types on Wayland compositors that support the virtual keyboard protocol, which KWin does not. unwl puts input, cursor position, window control and screenshots for KDE into one program.
 
 ## License
 
